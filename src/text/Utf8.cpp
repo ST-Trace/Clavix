@@ -1,6 +1,6 @@
-#include "clavix/core/Utf8.hpp"
+#include "clavix/text/Utf8.hpp"
 
-namespace Clavix::Core {
+namespace Clavix::Text {
 
 namespace {
 
@@ -181,4 +181,4 @@ auto DisplayWidth(std::string_view text) noexcept -> std::size_t {
     return width;
 }
 
-} // namespace Clavix::Core
+} // namespace Clavix::Text

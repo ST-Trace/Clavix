@@ -3,16 +3,21 @@
 #include "clavix/async/Runtime.hpp"
 #include "clavix/config/Config.hpp"
 #include "clavix/core/Command.hpp"
+#include "clavix/core/History.hpp"
+#include "clavix/core/Renderer.hpp"
 #include "clavix/core/Session.hpp"
-#include "clavix/core/Utf8.hpp"
 #include "clavix/core/View.hpp"
 #include "clavix/lsp/Protocol.hpp"
 #include "clavix/ops/Registry.hpp"
 #include "clavix/platform/Clipboard.hpp"
 #include "clavix/platform/Log.hpp"
+#include "clavix/protocol/Endpoint.hpp"
+#include "clavix/script/Control.hpp"
 #include "clavix/script/ScriptRuntime.hpp"
+#include "clavix/server/Server.hpp"
+#include "clavix/surface/Canvas.hpp"
+#include "clavix/text/Utf8.hpp"
 #include "clavix/ui/App.hpp"
-#include "clavix/ui/Canvas.hpp"
 
 #include <quill/Frontend.h>
 #include <quill/LogMacros.h>
@@ -131,7 +136,7 @@ void TypeText(Core::Session& session, std::u32string_view text) {
 
 /// Type a `:` command and press enter.
 void RunCommand(Core::Session& session, std::string_view command) {
-    TypeText(session, Core::DecodeUtf8(command));
+    TypeText(session, Text::DecodeUtf8(command));
     Press(session, Core::Key::Enter);
 }
 
@@ -342,13 +347,13 @@ auto RunEditingChecks(Async::Runtime& runtime, Core::Session& session) -> asio::
 // ---------------------------------------------------------------------------
 
 void PrintCanvasDemo() {
-    using Ui::Canvas;
-    using Ui::Color;
-    using Ui::Point;
-    using Ui::Rect;
-    using Ui::Size;
-    using Ui::Style;
-    using Ui::TextAttribute;
+    using Surface::Canvas;
+    using Surface::Color;
+    using Surface::Point;
+    using Surface::Rect;
+    using Surface::Size;
+    using Surface::Style;
+    using Surface::TextAttribute;
 
     constexpr std::size_t kWidth = 60;
     constexpr std::size_t kHeight = 14;
@@ -414,19 +419,19 @@ void PrintCanvasDemo() {
     canvas.SetCursor(Point{.column = 6, .row = 6});
 
     const auto changed = canvas.Present();
-    std::print("{}", Ui::ToAnsi(canvas));
+    std::print("{}", ToAnsi(canvas));
     std::println("canvas: {}x{} cells, first frame damage {}x{} at ({},{}), cursor at {},{}",
                  kWidth, kHeight, changed.width, changed.height, changed.column, changed.row,
                  canvas.GetCursor().column, canvas.GetCursor().row);
 }
 
 auto RunCanvasChecks() -> int {
-    using Ui::Canvas;
-    using Ui::Color;
-    using Ui::Point;
-    using Ui::Rect;
-    using Ui::Size;
-    using Ui::Style;
+    using Surface::Canvas;
+    using Surface::Color;
+    using Surface::Point;
+    using Surface::Rect;
+    using Surface::Size;
+    using Surface::Style;
 
     int failures = 0;
 
@@ -490,8 +495,8 @@ auto RunCanvasChecks() -> int {
            std::format("{} bytes", accents.GetCell(Point{.column = 0, .row = 0}).text.size()));
 
     expect("canvas: display width counts a wide cluster as two columns",
-           Core::DisplayWidth("世界") == 4 && Core::DisplayWidth("abc") == 3,
-           std::format("{} / {}", Core::DisplayWidth("世界"), Core::DisplayWidth("abc")));
+           Text::DisplayWidth("世界") == 4 && Text::DisplayWidth("abc") == 3,
+           std::format("{} / {}", Text::DisplayWidth("世界"), Text::DisplayWidth("abc")));
 
     Canvas frame{Size{.columns = 6, .rows = 2}};
     frame.Clear();
@@ -516,17 +521,289 @@ auto RunCanvasChecks() -> int {
     return failures;
 }
 
-auto RunSelfTest(Async::Runtime& runtime, Core::Session& session, Ops::OpRegistry& registry,
-                 const std::vector<Script::EngineInfo>& engines) -> int {
+/// Wire a session to an operation tree exactly the way the back-end does, minus
+/// the coroutines. Used by the self test so undo is exercised through the real
+/// key path instead of a private back door.
+void AttachHistory(Core::Session& session, Core::History& history) {
+    session.SetEditSink([&history](std::string label, std::vector<Core::LineEdit> edits,
+                                   Core::CursorPosition before, Core::CursorPosition after,
+                                   bool merge) {
+        history.Push(std::move(label), std::move(edits), before, after, merge);
+    });
+
+    session.SetUndoHandler([&history, &session](bool redo) -> bool {
+        auto moved = redo ? history.Redo(session.Document()) : history.Undo(session.Document());
+        if (!moved) {
+            return false;
+        }
+        session.RestoreCursor(*moved);
+        return true;
+    });
+}
+
+/// The operation tree: undo, redo and the branch a redo must not lose.
+///
+/// Runs on its own session: the editing checks above end by quitting, and a quit
+/// session ignores every later event.
+auto RunHistoryChecks(Async::Runtime& runtime) -> int {
     int failures = 0;
 
-    PrintEngines(engines);
-    for (const auto& engine : engines) {
+    Core::Session session{runtime, {}};
+
+    auto expect = [&failures](std::string_view label, bool passed, const std::string& actual) {
+        if (passed) {
+            std::println("  [ok]   {}", label);
+        } else {
+            std::println("  [FAIL] {} (got '{}')", label, actual);
+            ++failures;
+        }
+    };
+
+    Core::History history;
+    AttachHistory(session, history);
+
+    // One insert-mode session is one undo step.
+    session.SetText("alpha");
+    history.Reset();
+    TypeText(session, U"i");
+    TypeText(session, U"XYZ");
+    Press(session, Core::Key::Escape);
+    expect("history: typing in insert mode is one node",
+           history.NodeCount() == 1 && session.Text() == "XYZalpha",
+           std::format("nodes={} text={}", history.NodeCount(), session.Text()));
+
+    TypeText(session, U"u");
+    expect("history: u removes the whole insert block", session.Text() == "alpha", session.Text());
+
+    TypeText(session, U"\x12");
+    expect("history: Ctrl-R restores it", session.Text() == "XYZalpha", session.Text());
+
+    // Branches: undo, edit elsewhere, and the abandoned future must survive.
+    session.SetText("one");
+    history.Reset();
+    TypeText(session, U"i");
+    TypeText(session, U"A");
+    Press(session, Core::Key::Escape);
+    TypeText(session, U"i");
+    TypeText(session, U"B");
+    Press(session, Core::Key::Escape);
+    const auto bothEdits = session.Text();
+
+    TypeText(session, U"u");
+    const auto afterUndo = session.Text();
+    TypeText(session, U"i");
+    TypeText(session, U"C");
+    Press(session, Core::Key::Escape);
+    const auto branched = session.Text();
+
+    const auto nodes = history.NodeCount();
+    const auto branches = history.BranchCount();
+
+    TypeText(session, U"u");
+    const auto backToFork = session.Text();
+    TypeText(session, U"\x12");
+    const auto redone = session.Text();
+
+    expect("history: undoing then editing forks the tree",
+           bothEdits == "BAone" && afterUndo == "Aone" && branched == "CAone" && nodes == 3 &&
+               branches == 1,
+           std::format("both={} undo={} branch={} nodes={} branches={}", bothEdits, afterUndo,
+                       branched, nodes, branches));
+
+    expect("history: redo follows the newest branch, not the abandoned one",
+           backToFork == "Aone" && redone == "CAone",
+           std::format("fork={} redone={}", backToFork, redone));
+
+    // Undo past the root is a no-op that reports itself honestly.
+    while (history.CanUndo()) {
+        TypeText(session, U"u");
+    }
+    TypeText(session, U"u");
+    expect("history: undo stops at the root", !history.CanUndo() && history.Depth() == 0,
+           std::format("depth={}", history.Depth()));
+
+    session.SetEditSink({});
+    session.SetUndoHandler({});
+    return failures;
+}
+
+// ---------------------------------------------------------------------------
+// Command layer: drive the back-end through the endpoint the way a front-end
+// does, and rebuild the screen from the frames it publishes.
+// ---------------------------------------------------------------------------
+
+/// A dumb front-end: apply damage frames to a grid of characters so assertions can
+/// read what a user would see. ASCII only -- wide clusters occupy one slot here,
+/// which is enough to check layout, not glyph shaping.
+struct ScreenMirror {
+    std::size_t columns{0};
+    std::size_t rows{0};
+    std::vector<std::string> lines;
+
+    void Resize(Surface::Size size) {
+        columns = size.columns;
+        rows = size.rows;
+        lines.assign(rows, std::string(columns, ' '));
+    }
+
+    void Apply(const Protocol::Frame& frame) {
+        if (lines.empty() || frame.size.columns != columns || frame.size.rows != rows) {
+            Resize(frame.size);
+        }
+
+        for (const auto& row : frame.rows) {
+            for (std::size_t index = 0; index < row.cells.size(); ++index) {
+                const auto column = static_cast<std::size_t>(row.column) + index;
+                if (row.row >= rows || column >= columns) {
+                    continue;
+                }
+                const auto& cell = row.cells[index];
+                if (cell.width == 0) {
+                    continue;
+                }
+                lines[row.row][column] = cell.text.empty() ? ' ' : cell.text.front();
+            }
+        }
+    }
+
+    [[nodiscard]] auto Line(std::size_t index) const -> std::string {
+        if (index >= lines.size()) {
+            return {};
+        }
+        auto text = lines[index];
+        while (!text.empty() && text.back() == ' ') {
+            text.pop_back();
+        }
+        return text;
+    }
+};
+
+auto WaitForFrame(Protocol::Endpoint& endpoint, std::uint32_t minimumSequence)
+    -> asio::awaitable<std::optional<Protocol::Frame>> {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (auto frame = endpoint.TakeFrame();
+            frame && frame->sequence >= minimumSequence) {
+            co_return frame;
+        }
+        asio::steady_timer timer{co_await asio::this_coro::executor,
+                                 std::chrono::milliseconds(2)};
+        co_await timer.async_wait(asio::use_awaitable);
+    }
+    co_return std::nullopt;
+}
+
+auto RunCommandLayerChecks(Async::Runtime& runtime, Ops::OpRegistry& registry,
+                           Script::Control& script) -> int {
+    int failures = 0;
+
+    auto expect = [&failures](std::string_view label, bool passed, const std::string& actual) {
+        if (passed) {
+            std::println("  [ok]   {}", label);
+        } else {
+            std::println("  [FAIL] {} (got '{}')", label, actual);
+            ++failures;
+        }
+    };
+
+    Core::Session session{runtime, {}};
+    Protocol::Endpoint endpoint{runtime.Context().get_executor()};
+    Server::Server backend{runtime, endpoint, session, registry, script};
+    backend.Start();
+
+    ScreenMirror mirror;
+    std::uint32_t seen = 0;
+    auto pump = [&](std::uint32_t count) {
+        for (std::uint32_t index = 0; index < count; ++index) {
+            auto frame = runtime.AwaitSync(WaitForFrame(endpoint, seen + 1U));
+            if (!frame) {
+                return false;
+            }
+            seen = frame->sequence;
+            mirror.Apply(*frame);
+        }
+        return true;
+    };
+
+    /// Consume frames until what is on screen matches. Frames are coalesced on
+    /// purpose, so counting them would test the timer instead of the pipeline.
+    auto pumpUntil = [&](const std::function<bool()>& done) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        do {
+            auto frame = runtime.AwaitSync(WaitForFrame(endpoint, seen + 1U));
+            if (!frame) {
+                return done();
+            }
+            seen = frame->sequence;
+            mirror.Apply(*frame);
+        } while (!done() && std::chrono::steady_clock::now() < deadline);
+        return done();
+    };
+
+    // Layout is decided by the back-end: the front-end only reports a size.
+    endpoint.Send(Protocol::Operation::MakeResize(12, 40, 24));
+    const bool sized = pump(1);
+    expect("command: a resize yields a full frame sized by the request",
+           sized && mirror.columns == 40 && mirror.rows == 12 && !mirror.lines.empty(),
+           std::format("{}x{}", mirror.columns, mirror.rows));
+
+    // Typing goes through exactly the same door a remote client would use.
+    endpoint.Send(Protocol::Operation::MakeInput(
+        Core::InputEvent{.kind = Core::Key::Character, .text = U"i"}));
+    endpoint.Send(Protocol::Operation::MakeInput(
+        Core::InputEvent{.kind = Core::Key::Character, .text = U"h"}));
+    endpoint.Send(Protocol::Operation::MakeInput(
+        Core::InputEvent{.kind = Core::Key::Character, .text = U"i"}));
+
+    const bool typed = pumpUntil(
+        [&] { return session.Text() == "hi" && mirror.Line(0) == "1 hi"; });
+    expect("command: keys typed through the endpoint reach the document",
+           typed && mirror.Line(0) == "1 hi" && session.Text() == "hi",
+           std::format("line0='{}' text='{}'", mirror.Line(0), session.Text()));
+
+    expect("command: the status row is rendered by the back-end",
+           mirror.Line(10).find("INSERT") != std::string::npos,
+           mirror.Line(10));
+
+    // Operations are invocable over the same channel: this is the scripting door.
+    endpoint.Send(Protocol::Operation::MakeExecute("editor.text", {}));
+    const bool executed = pumpUntil([&] { return mirror.Line(11) == "hi"; });
+    expect("command: :op executes through the operation registry",
+           executed && mirror.Line(11) == "hi", mirror.Line(11));
+
+    endpoint.Send(Protocol::Operation::MakeExecute(std::string{}, {}));
+    const bool listed =
+        pumpUntil([&] { return mirror.Line(11).find("7 operation(s)") != std::string::npos; });
+    expect("command: an empty operation name lists the catalogue",
+           listed && mirror.Line(11).find("7 operation(s)") != std::string::npos,
+           mirror.Line(11));
+
+    // A frame that only moves the caret still has to arrive.
+    const auto before = seen;
+    endpoint.Send(Protocol::Operation::MakeSimple(Protocol::OperationKind::Redo));
+    expect("command: redo with nothing to redo still publishes a frame",
+           pump(1) && seen == before + 1U, std::format("seq {} -> {}", before, seen));
+
+    endpoint.Send(Protocol::Operation::MakeSimple(Protocol::OperationKind::Quit));
+    expect("command: quitting closes the endpoint", pump(1) && endpoint.IsClosed(),
+           endpoint.IsClosed() ? "closed" : "still open");
+
+    return failures;
+}
+
+auto RunSelfTest(Async::Runtime& runtime, Core::Session& session, Ops::OpRegistry& registry,
+                 Script::Control& script) -> int {
+    int failures = 0;
+
+    PrintEngines(script.Engines());
+    for (const auto& engine : script.Engines()) {
         if (!engine.available) {
             std::println("  [FAIL] {} is linked but not usable", engine.name);
             ++failures;
         }
     }
+    std::println("script: {} operation(s) bound, engines: {}", script.Bindings().size(),
+                 script.Summary());
 
     const auto settings = Config::DefaultConfig();
     std::string configError;
@@ -560,6 +837,12 @@ auto RunSelfTest(Async::Runtime& runtime, Core::Session& session, Ops::OpRegistr
 
     std::println("editing:");
     failures += runtime.AwaitSync(RunEditingChecks(runtime, session));
+
+    std::println("history:");
+    failures += RunHistoryChecks(runtime);
+
+    std::println("command layer:");
+    failures += RunCommandLayerChecks(runtime, registry, script);
 
     std::println();
     if (failures == 0) {
@@ -603,21 +886,29 @@ int main(int argc, char** argv) {
     Platform::StartLogging(Platform::DefaultLogPath());
 
     try {
-        Async::Runtime runtime;
-
+        // Settings first: the runtime's worker count and the renderer's tab width
+        // both come from here, and both have to be known before those objects are
+        // constructed.
         auto settings = Config::DefaultConfig();
         if (!options.config.empty()) {
-            settings = runtime.AwaitSync(Config::Load(options.config));
+            settings = Config::LoadSync(options.config);
         }
-        LOG_INFO(quill::Frontend::get_logger("clavix"), "workers={} theme={}",
-                 runtime.WorkerCount(), settings.editor.theme);
+
+        const auto workers = (settings.runtime.workerThreads > 0)
+                                 ? static_cast<std::size_t>(settings.runtime.workerThreads)
+                                 : std::size_t{0};
+        Async::Runtime runtime{workers};
+        LOG_INFO(quill::Frontend::get_logger("clavix"), "workers={} theme={} path={}",
+                 runtime.WorkerCount(), settings.editor.theme,
+                 Platform::DefaultLogPath().string());
 
         Core::Session session{runtime, options.file};
         Ops::OpRegistry registry;
         Ops::RegisterBuiltinOps(registry);
+        Script::Control script{registry};
 
         if (options.selfTest) {
-            const auto status = RunSelfTest(runtime, session, registry, engines);
+            const auto status = RunSelfTest(runtime, session, registry, script);
             runtime.Stop();
             Platform::StopLogging();
             return status;
@@ -627,8 +918,21 @@ int main(int argc, char** argv) {
             runtime.AwaitSync(session.OpenFile());
         }
 
-        Ui::App application{runtime, session, registry, std::move(engines)};
-        application.Run();
+        // The command layer. Today the two halves share a process and the endpoint
+        // is a queue; swapping it for a pipe or socket is the only change a remote
+        // session needs.
+        Protocol::Endpoint endpoint{runtime.Context().get_executor()};
+        Server::Server backend{runtime, endpoint, session, registry, script};
+        backend.Start();
+
+        Ui::App frontend{endpoint};
+        if (!frontend.Run()) {
+            std::println(stderr, "fatal: standard input is not a console");
+            endpoint.Close();
+            runtime.Stop();
+            Platform::StopLogging();
+            return 1;
+        }
 
         runtime.Stop();
     } catch (const std::exception& error) {

@@ -7,9 +7,6 @@
 [submodule "thirdparty/lua"]
 	path = thirdparty/lua
 	url = https://github.com/lua/lua
-[submodule "thirdparty/ftxui"]
-	path = thirdparty/ftxui
-	url = https://github.com/ArthurSonzogni/FTXUI
 [submodule "thirdparty/quickjs-ng"]
 	path = thirdparty/quickjs-ng
 	url = https://github.com/quickjs-ng/quickjs

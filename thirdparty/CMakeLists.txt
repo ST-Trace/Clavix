@@ -46,20 +46,6 @@ add_library(Clavix::glaze ALIAS clavix_glaze)
 target_link_libraries(clavix_glaze INTERFACE glaze::glaze)
 
 # ---------------------------------------------------------------------------
-# FTXUI - terminal UI framework (front-end only)
-# ---------------------------------------------------------------------------
-set(FTXUI_BUILD_DOCS OFF CACHE BOOL "" FORCE)
-set(FTXUI_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(FTXUI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(FTXUI_BUILD_MODULES OFF CACHE BOOL "" FORCE)
-set(FTXUI_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
-set(FTXUI_QUIET ON CACHE BOOL "" FORCE)
-add_subdirectory(ftxui EXCLUDE_FROM_ALL)
-clavix_mark_system(screen)
-clavix_mark_system(dom)
-clavix_mark_system(component)
-
-# ---------------------------------------------------------------------------
 # quill - asynchronous logging (header-only)
 # ---------------------------------------------------------------------------
 set(QUILL_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -174,7 +160,6 @@ add_library(Clavix::thirdparty ALIAS clavix_thirdparty)
 target_link_libraries(clavix_thirdparty INTERFACE
     Clavix::asio
     Clavix::glaze
-    ftxui::ftxui
     quill::quill
     Clavix::lua
     Clavix::quickjs

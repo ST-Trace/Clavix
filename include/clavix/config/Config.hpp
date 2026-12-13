@@ -57,6 +57,10 @@ struct Document {
 /// Read a config file through asio; a missing file yields the defaults.
 [[nodiscard]] auto Load(const std::filesystem::path& path) -> asio::awaitable<Document>;
 
+/// Blocking read, for the startup path: the worker count has to be known before
+/// the io_context exists, so this cannot use the coroutine version.
+[[nodiscard]] auto LoadSync(const std::filesystem::path& path) -> Document;
+
 auto Save(const std::filesystem::path& path, const Document& value) -> asio::awaitable<void>;
 
 } // namespace Clavix::Config

@@ -3,7 +3,7 @@
 #include "clavix/async/FileIO.hpp"
 #include "clavix/core/Motion.hpp"
 #include "clavix/core/TextLayout.hpp"
-#include "clavix/core/Utf8.hpp"
+#include "clavix/text/Utf8.hpp"
 #include "clavix/platform/Clipboard.hpp"
 
 #include <algorithm>
@@ -13,6 +13,8 @@
 #include <vector>
 
 namespace Clavix::Core {
+
+using namespace Clavix::Text;
 
 namespace {
 
@@ -53,6 +55,18 @@ void Session::SetQuitHandler(QuitHandler handler) {
     _quitHandler = std::move(handler);
 }
 
+void Session::SetEditSink(EditSink sink) {
+    _editSink = std::move(sink);
+}
+
+void Session::SetUndoHandler(UndoHandler handler) {
+    _undoHandler = std::move(handler);
+}
+
+void Session::SetOperationInvoker(OperationInvoker invoker) {
+    _operationInvoker = std::move(invoker);
+}
+
 // ---------------------------------------------------------------------------
 // File I/O
 // ---------------------------------------------------------------------------
@@ -65,11 +79,17 @@ auto Session::OpenFile() -> asio::awaitable<void> {
     }
 
     std::error_code existsError;
+
+    // Loading a file is not an edit: keep the journal open across the whole load
+    // and throw it away, so opening a document never lands in the operation tree.
+    _document.BeginEdit();
+
     if (!std::filesystem::exists(_filePath, existsError)) {
         // Opening a name that does not exist yet is how new files start; it is
         // not an error, `:w` creates it later.
         SetText("");
         _status = std::format("\"{}\" [New]", FileLabel());
+        (void)_document.EndEdit();
         Publish();
         co_return;
     }
@@ -83,6 +103,7 @@ auto Session::OpenFile() -> asio::awaitable<void> {
         _status = std::format("E: read failed: {}", error.what());
     }
 
+    (void)_document.EndEdit();
     Publish();
 }
 
@@ -138,6 +159,25 @@ void Session::Dispatch(const InputEvent& event) {
         return;
     }
 
+    // One key press is one node in the operation tree: open a transaction before
+    // the state machine runs and close it afterwards, whatever path it took.
+    const auto cursorBefore = _cursor;
+    const auto label = DescribeKey(event);
+    _document.BeginEdit();
+
+    DispatchInner(event);
+
+    CommitEdit(label, cursorBefore);
+
+    ClampCursor();
+    EnsureCursorVisible();
+
+    if (!_quitting) {
+        Publish();
+    }
+}
+
+void Session::DispatchInner(const InputEvent& event) {
     // Front-end shortcuts bypass the modal state machine.
     switch (event.kind) {
         case Key::Quit:
@@ -145,6 +185,12 @@ void Session::Dispatch(const InputEvent& event) {
             return;
         case Key::Save:
             SpawnWrite(_filePath, false);
+            return;
+        case Key::Undo:
+            RequestUndo(false);
+            return;
+        case Key::Redo:
+            RequestUndo(true);
             return;
         case Key::Copy:
             if (_mode != Mode::Command) {
@@ -175,13 +221,6 @@ void Session::Dispatch(const InputEvent& event) {
                     break;
             }
             break;
-    }
-
-    ClampCursor();
-    EnsureCursorVisible();
-
-    if (!_quitting) {
-        Publish();
     }
 }
 
@@ -324,6 +363,13 @@ void Session::HandleNormalCharacter(char32_t character) {
             return;
         case U'P':
             PasteRegister(_register, true, TakeCount());
+            return;
+
+        case U'u':
+            RequestUndo(false);
+            return;
+        case U'\x12':
+            RequestUndo(true);
             return;
 
         case U'x':
@@ -1192,6 +1238,26 @@ void Session::ExecuteCommand(const Command& command) {
         case CommandKind::Help:
             _status = std::string{HelpText()};
             break;
+        case CommandKind::Operations:
+            if (_operationInvoker) {
+                _operationInvoker(std::string{}, {});
+            } else {
+                _status = "E: no operation layer attached";
+            }
+            break;
+        case CommandKind::Operation: {
+            if (!_operationInvoker) {
+                _status = "E: no operation layer attached";
+                break;
+            }
+            const auto name = command.arguments.empty() ? command.argument : command.arguments.front();
+            std::vector<std::string> args;
+            if (command.arguments.size() > 1U) {
+                args.assign(command.arguments.begin() + 1, command.arguments.end());
+            }
+            _operationInvoker(name, std::move(args));
+            break;
+        }
     }
 }
 
@@ -1207,6 +1273,12 @@ auto Session::ResolveTarget(std::string_view argument) const -> std::filesystem:
 // ---------------------------------------------------------------------------
 
 void Session::InsertText(std::string_view text) {
+    const auto before = _cursor;
+    const bool ownTransaction = !_document.Editing();
+    if (ownTransaction) {
+        _document.BeginEdit();
+    }
+
     for (const auto codepoint : DecodeUtf8(text)) {
         if (codepoint == U'\n') {
             InsertNewline();
@@ -1217,6 +1289,10 @@ void Session::InsertText(std::string_view text) {
         }
     }
 
+    if (ownTransaction) {
+        CommitEdit("insert", before);
+    }
+
     ClampCursor();
     EnsureCursorVisible();
     if (!_quitting) {
@@ -1225,6 +1301,12 @@ void Session::InsertText(std::string_view text) {
 }
 
 void Session::SetText(std::string_view text) {
+    const auto before = _cursor;
+    const bool ownTransaction = !_document.Editing();
+    if (ownTransaction) {
+        _document.BeginEdit();
+    }
+
     _document.SetText(text);
     _cursor = {};
     _firstRow = 0;
@@ -1232,6 +1314,11 @@ void Session::SetText(std::string_view text) {
     _visualAnchor = {};
     ResetCounters();
     _mode = Mode::Normal;
+
+    if (ownTransaction) {
+        CommitEdit("replace_all", before);
+    }
+
     Publish();
 }
 
@@ -1242,6 +1329,10 @@ void Session::SetStatus(std::string text) {
 
 void Session::SetMode(Mode mode) {
     _mode = mode;
+
+    // Entering insert mode opens a fresh undo block; leaving it closes the block
+    // so the next insert session cannot merge into the previous one.
+    _insertBlockOpen = false;
     ResetCounters();
 }
 
@@ -1335,6 +1426,102 @@ void Session::SetViewport(std::size_t rows, std::size_t columns) {
     if (!_quitting) {
         Publish();
     }
+}
+
+// ---------------------------------------------------------------------------
+// Edit transactions and the operation tree
+// ---------------------------------------------------------------------------
+
+void Session::CommitEdit(std::string label, CursorPosition before) {
+    // EndEdit must always run: it closes the journal even when nobody is
+    // listening, otherwise the next transaction would inherit this one's edits.
+    auto edits = _document.EndEdit();
+    if (edits.empty() || !_editSink) {
+        return;
+    }
+
+    // Typing inside insert mode is one undo block: the first edit opens it and the
+    // rest merge into it, until the mode changes.
+    const bool insertMode = (_mode == Mode::Insert);
+    const bool merging = insertMode && _insertBlockOpen;
+    _insertBlockOpen = insertMode;
+
+    if (insertMode) {
+        label = "insert";
+    }
+
+    _editSink(std::move(label), std::move(edits), before, _cursor, merging);
+}
+
+void Session::RequestUndo(bool redo) {
+    _pendingKey = 0;
+    _pendingOperator = 0;
+    _count = 0;
+    _operatorCount = 1;
+
+    // Vim keeps undo out of insert and command mode; the operation tree would
+    // otherwise swallow a half-typed command.
+    if (_mode == Mode::Insert || _mode == Mode::Command) {
+        return;
+    }
+
+    if (!_undoHandler) {
+        _status = "E: no operation tree attached";
+        Publish();
+        return;
+    }
+
+    if (!_undoHandler(redo)) {
+        _status = redo ? "Already at the newest change" : "Already at the oldest change";
+        Publish();
+    }
+}
+
+void Session::RestoreCursor(CursorPosition position) {
+    _cursor = ClampPosition(position);
+    EnsureCursorVisible();
+}
+
+auto Session::DescribeKey(const InputEvent& event) -> std::string {
+    switch (event.kind) {
+        case Key::Character: {
+            std::string text;
+            for (const auto codepoint : event.text) {
+                AppendUtf8(text, codepoint);
+            }
+            return text.empty() ? std::string{"input"} : text;
+        }
+        case Key::Enter:
+            return "enter";
+        case Key::Tab:
+            return "tab";
+        case Key::Backspace:
+            return "backspace";
+        case Key::Delete:
+            return "delete";
+        case Key::Paste:
+            return "paste";
+        case Key::Undo:
+            return "undo";
+        case Key::Redo:
+            return "redo";
+        case Key::None:
+            return "input";
+        case Key::Escape:
+        case Key::ArrowUp:
+        case Key::ArrowDown:
+        case Key::ArrowLeft:
+        case Key::ArrowRight:
+        case Key::Home:
+        case Key::End:
+        case Key::PageUp:
+        case Key::PageDown:
+        case Key::Save:
+        case Key::Quit:
+        case Key::Copy:
+            break;
+    }
+    return "motion";
 }
 
 // ---------------------------------------------------------------------------

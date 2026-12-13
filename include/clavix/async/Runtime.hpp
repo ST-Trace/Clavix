@@ -12,7 +12,7 @@ namespace Clavix::Async {
 /// Owns the single asio ::io_context that drives Clavix.
 ///
 /// Threading model:
-///   * the FTXUI front-end runs on the main thread and never touches editor
+///   * the front-end runs on the main thread and never touches editor
 ///     state directly -- it only posts semantic input events here and receives
 ///     immutable view snapshots back;
 ///   * every mutation, coroutine and I/O operation runs on the worker pool,

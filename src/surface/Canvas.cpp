@@ -1,11 +1,11 @@
-#include "clavix/ui/Canvas.hpp"
+#include "clavix/surface/Canvas.hpp"
 
-#include "clavix/core/Utf8.hpp"
+#include "clavix/text/Utf8.hpp"
 
 #include <algorithm>
 #include <utility>
 
-namespace Clavix::Ui {
+namespace Clavix::Surface {
 
 namespace {
 
@@ -90,6 +90,10 @@ void Canvas::Clear(Style style) {
     Invalidate();
 }
 
+void Canvas::Reset(Style style) {
+    std::fill(_cells.begin(), _cells.end(), MakeBlank(style));
+}
+
 void Canvas::FillRect(Rect area, std::string_view text, Style style) {
     if (_cells.empty() || area.IsEmpty()) {
         return;
@@ -105,8 +109,8 @@ void Canvas::FillRect(Rect area, std::string_view text, Style style) {
     Cell tile;
     tile.style = style;
     if (!text.empty()) {
-        const auto length = Core::CodepointLength(text, 0);
-        if (Core::CodepointWidth(Core::CodepointAt(text, 0)) <= 1) {
+        const auto length = Text::CodepointLength(text, 0);
+        if (Text::CodepointWidth(Text::CodepointAt(text, 0)) <= 1) {
             tile.text.assign(text.substr(0, length));
         }
     }
@@ -128,13 +132,13 @@ void Canvas::DrawString(Point origin, std::string_view text, Style style) {
     std::size_t offset = 0;
 
     while (offset < text.size() && column < _columns) {
-        const auto length = Core::CodepointLength(text, offset);
+        const auto length = Text::CodepointLength(text, offset);
         if (length == 0) {
             break;
         }
 
-        const auto codepoint = Core::CodepointAt(text, offset);
-        const auto width = Core::CodepointWidth(codepoint);
+        const auto codepoint = Text::CodepointAt(text, offset);
+        const auto width = Text::CodepointWidth(codepoint);
 
         if (width == 0) {
             // A combining mark belongs to the cluster already drawn, so it is
@@ -162,7 +166,7 @@ void Canvas::DrawString(Point origin, std::u32string_view text, Style style) {
     std::string utf8;
     utf8.reserve(text.size());
     for (const auto codepoint : text) {
-        Core::AppendUtf8(utf8, codepoint);
+        Text::AppendUtf8(utf8, codepoint);
     }
     DrawString(origin, utf8, style);
 }
@@ -373,4 +377,4 @@ auto ToAnsi(const Canvas& canvas) -> std::string {
     return out;
 }
 
-} // namespace Clavix::Ui
+} // namespace Clavix::Surface

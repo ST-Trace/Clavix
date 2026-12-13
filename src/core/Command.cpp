@@ -54,6 +54,27 @@ auto ParseCommand(std::string_view line) -> Command {
     if (token == "help" || token == "h") {
         return {.kind = CommandKind::Help};
     }
+    if (token == "ops" || token == "operations") {
+        return {.kind = CommandKind::Operations};
+    }
+    if (token == "op" || token == "call") {
+        std::vector<std::string> arguments;
+        auto remaining = rest;
+        while (!remaining.empty()) {
+            const auto end = remaining.find_first_of(" \t");
+            arguments.emplace_back(remaining.substr(0, end));
+            if (end == std::string_view::npos) {
+                break;
+            }
+            remaining = Trim(remaining.substr(end));
+        }
+        if (arguments.empty()) {
+            return {.error = "E471: Argument required: :op <name> [args...]"};
+        }
+        return {.kind = CommandKind::Operation,
+                .argument = arguments.front(),
+                .arguments = std::move(arguments)};
+    }
 
     return {.error = std::format("E492: Not an editor command: {}", body)};
 }

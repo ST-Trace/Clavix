@@ -4,7 +4,7 @@
 #include <string>
 #include <string_view>
 
-namespace Clavix::Core {
+namespace Clavix::Text {
 
 /// UTF-8 helpers shared by the buffer, the session and the front-end.
 ///
@@ -40,4 +40,4 @@ void RemoveLastCodepoint(std::string& text);
 /// the same thing.
 [[nodiscard]] auto DisplayWidth(std::string_view text) noexcept -> std::size_t;
 
-} // namespace Clavix::Core
+} // namespace Clavix::Text

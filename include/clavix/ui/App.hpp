@@ -1,48 +1,31 @@
 #pragma once
 
 #include <memory>
-#include <vector>
 
-namespace Clavix::Async {
-class Runtime;
-}
-
-namespace Clavix::Core {
-class Session;
-}
-
-namespace Clavix::Ops {
-class OpRegistry;
-}
-
-namespace Clavix::Script {
-struct EngineInfo;
+namespace Clavix::Protocol {
+class Endpoint;
 }
 
 namespace Clavix::Ui {
 
-/// FTXUI front-end.
+/// The front-end shell.
 ///
-/// This is the only layer allowed to include FTXUI. It owns the terminal and
-/// the render loop on the main thread, and speaks to the rest of the editor in
-/// exactly two directions:
-///
-///   * input:  FTXUI event -> Core::InputEvent -> posted to the engine strand;
-///   * output: engine strand -> Core::ViewState snapshot -> screen.Post().
-///
-/// It never touches editor state, never runs a coroutine and never blocks on
-/// I/O, which keeps the drawing loop independent from the async engine.
+/// It owns the terminal and the event loop, and it speaks to the editor in exactly
+/// two verbs: send an operation, paint a frame. It holds no editor state, runs no
+/// coroutine and never blocks on I/O that the back-end should own, so the same
+/// class works whether the back-end is a thread in this process or a server on the
+/// other end of a pipe.
 class App {
 public:
-    App(Async::Runtime& runtime, Core::Session& session, Ops::OpRegistry& registry,
-        std::vector<Script::EngineInfo> engines);
+    explicit App(Protocol::Endpoint& endpoint);
     ~App();
 
     App(const App&) = delete;
     App& operator=(const App&) = delete;
 
-    /// Blocks until the user quits.
-    void Run();
+    /// Blocks until the back-end closes the endpoint or the terminal goes away.
+    /// Returns false when there is no usable console to take over.
+    auto Run() -> bool;
 
 private:
     struct Impl;

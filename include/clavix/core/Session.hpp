@@ -27,6 +27,15 @@ class Session {
 public:
     using ViewSink = std::function<void(const ViewState&)>;
     using QuitHandler = std::function<void()>;
+    /// Receives one edit transaction: a label, the journal that reproduces it, the
+    /// cursor on both sides, and whether the journal belongs to the previous
+    /// transaction (insert-mode typing) instead of starting a new undo step.
+    using EditSink = std::function<void(std::string label, std::vector<LineEdit> edits,
+                                        CursorPosition before, CursorPosition after, bool merge)>;
+    /// `u` / Ctrl-R. Returns true when the document actually moved.
+    using UndoHandler = std::function<bool(bool redo)>;
+    /// `:op <name>` and, later, scripts. An empty name asks for the catalogue.
+    using OperationInvoker = std::function<void(std::string name, std::vector<std::string> args)>;
 
     Session(Async::Runtime& runtime, std::filesystem::path file);
 
@@ -35,6 +44,9 @@ public:
 
     void SetViewSink(ViewSink sink);
     void SetQuitHandler(QuitHandler handler);
+    void SetEditSink(EditSink sink);
+    void SetUndoHandler(UndoHandler handler);
+    void SetOperationInvoker(OperationInvoker invoker);
 
     [[nodiscard]] auto FilePath() const noexcept -> const std::filesystem::path& {
         return _filePath;
@@ -64,6 +76,8 @@ public:
     void SetStatus(std::string text);
     void SetMode(Mode mode);
     void MoveCursor(int deltaRow, int deltaColumn);
+    /// Put the cursor back after an undo / redo step, without journaling.
+    void RestoreCursor(CursorPosition position);
     void RequestQuit(bool force);
     [[nodiscard]] auto Text() const -> std::string;
     [[nodiscard]] auto Snapshot() const -> ViewState;
@@ -105,6 +119,7 @@ private:
     };
 
     // --- key handling
+    void DispatchInner(const InputEvent& event);
     void HandleNormal(const InputEvent& event);
     void HandleNormalCharacter(char32_t character);
     void HandleInsert(const InputEvent& event);
@@ -153,6 +168,12 @@ private:
         -> asio::awaitable<void>;
     [[nodiscard]] auto ResolveTarget(std::string_view argument) const -> std::filesystem::path;
 
+    // --- edit transactions
+    /// Close the open transaction and hand its journal to the edit sink.
+    void CommitEdit(std::string label, CursorPosition before);
+    void RequestUndo(bool redo);
+    [[nodiscard]] static auto DescribeKey(const InputEvent& event) -> std::string;
+
     // --- helpers
     void ClampCursor();
     [[nodiscard]] auto ClampPosition(CursorPosition position) const -> CursorPosition;
@@ -181,6 +202,9 @@ private:
 
     Register _register;
     CursorPosition _visualAnchor;
+    /// An insert-mode undo block is open: the next edit merges into it instead of
+    /// starting a new node.
+    bool _insertBlockOpen{false};
 
     std::size_t _viewportRows{0};
     std::size_t _viewportColumns{0};
@@ -189,6 +213,9 @@ private:
     bool _quitting{false};
     ViewSink _viewSink;
     QuitHandler _quitHandler;
+    EditSink _editSink;
+    UndoHandler _undoHandler;
+    OperationInvoker _operationInvoker;
 };
 
 } // namespace Clavix::Core

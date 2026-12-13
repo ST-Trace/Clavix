@@ -79,31 +79,40 @@ add_subdirectory(thirdparty)
 # ---------------------------------------------------------------------------
 # Editor core: every layer except main()
 #
-#   async/    asio runtime, coroutine helpers, file IO
-#   core/     buffer, editor session, view snapshots
-#   ops/      operation registry exposed to scripts and the TUI
-#   script/   scripting runtimes (lua, quickjs, pocketpy, wasm)
-#   config/   settings model (glaze)
-#   lsp/      LSP protocol model (glaze)
-#   ui/       canvas surface + the FTXUI front-end (the only layer that may
-#             include FTXUI, and only until the new backend replaces it)
-#   platform/ logging (quill) and platform plumbing
+#   async/     asio runtime, coroutine helpers, file IO
+#   text/      UTF-8 and display-width primitives shared by every layer
+#   surface/   the cell grid a frame is made of (pure data, no platform code)
+#   core/      buffer, operation tree, editor session, renderer, view snapshots
+#   ops/       operation registry exposed to scripts and the command line
+#   script/    scripting control layer (engine probing, operation bindings)
+#   config/    settings model (glaze, JSON)
+#   lsp/       LSP protocol model (glaze)
+#   protocol/  the command layer: operations in, frames out
+#   server/    the back-end: owns the document and drives the renderer
+#   ui/        the front-end: terminal raw mode, input decoding, painting
+#   platform/  logging (quill) and platform plumbing
 # ---------------------------------------------------------------------------
 add_library(clavix_core STATIC
     src/async/Runtime.cpp
     src/async/FileIO.cpp
-    src/core/Utf8.cpp
+    src/text/Utf8.cpp
+    src/surface/Canvas.cpp
     src/core/Motion.cpp
     src/core/TextLayout.cpp
     src/core/TextBuffer.cpp
     src/core/Command.cpp
+    src/core/History.cpp
+    src/core/Renderer.cpp
     src/core/Session.cpp
     src/ops/Registry.cpp
     src/ops/Builtin.cpp
     src/script/Engines.cpp
+    src/script/Control.cpp
     src/config/Config.cpp
     src/lsp/Protocol.cpp
-    src/ui/Canvas.cpp
+    src/protocol/Endpoint.cpp
+    src/server/Server.cpp
+    src/ui/Terminal.cpp
     src/ui/App.cpp
     src/platform/Log.cpp
     src/platform/Clipboard.cpp

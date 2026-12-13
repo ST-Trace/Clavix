@@ -4,6 +4,8 @@
 
 #include <glaze/glaze.hpp>
 
+#include <fstream>
+#include <iterator>
 #include <system_error>
 
 template <>
@@ -90,6 +92,29 @@ auto Load(const std::filesystem::path& path) -> asio::awaitable<Document> {
 
 auto Save(const std::filesystem::path& path, const Document& value) -> asio::awaitable<void> {
     co_await Async::WriteTextFile(path.string(), SerializeJson(value));
+}
+
+auto LoadSync(const std::filesystem::path& path) -> Document {
+    std::error_code statusError;
+    if (!std::filesystem::exists(path, statusError)) {
+        return DefaultConfig();
+    }
+
+    std::ifstream file{path, std::ios::binary};
+    if (!file) {
+        throw std::system_error{std::make_error_code(std::errc::no_such_file_or_directory),
+                                "config " + path.string()};
+    }
+
+    std::string contents{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
+
+    std::string error;
+    if (auto parsed = ParseJson(contents, error)) {
+        return *parsed;
+    }
+
+    throw std::system_error{std::make_error_code(std::errc::invalid_argument),
+                            "config " + path.string() + ": " + error};
 }
 
 } // namespace Clavix::Config

@@ -58,10 +58,14 @@ enum class Key : std::uint8_t {
     Copy,
     /// Front-end shortcut for a clipboard paste (Ctrl-V).
     Paste,
+    /// `u`, or a front-end shortcut (Ctrl-Z).
+    Undo,
+    /// Ctrl-R.
+    Redo,
 };
 
-/// A front-end agnostic input event. The FTXUI layer decodes its UTF-8 event
-/// into codepoints, so the core never deals with terminal encodings.
+/// A front-end agnostic input event. The terminal layer decodes its UTF-16 key
+/// records into codepoints, so the core never deals with terminal encodings.
 struct InputEvent {
     Key kind{Key::None};
     /// Key::Character only: one or more codepoints (an input method may deliver
@@ -101,6 +105,11 @@ struct ViewState {
     bool selectionLinewise{false};
     CursorPosition selectionBegin;
     CursorPosition selectionEnd;
+
+    /// Filled in by the back-end from its operation tree, so the renderer can show
+    /// whether `u` / Ctrl-R would do anything.
+    bool canUndo{false};
+    bool canRedo{false};
 };
 
 } // namespace Clavix::Core

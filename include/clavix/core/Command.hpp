@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace Clavix::Core {
 
@@ -18,12 +19,19 @@ enum class CommandKind : std::uint8_t {
     /// memory and does not change behaviour yet.
     WriteQuitForce,
     Help,
+    /// `:ops` -- list the registered operations.
+    Operations,
+    /// `:op <name> [args...]` -- invoke one operation. This is the same door the
+    /// scripting layer and, later, the wire protocol use.
+    Operation,
 };
 
 struct Command {
     CommandKind kind{CommandKind::None};
     /// File name for `:w <path>` / `:wq <path>`.
     std::string argument;
+    /// Whitespace-separated words after the command name (`:op name a b`).
+    std::vector<std::string> arguments;
     /// Non-empty when the line is not a command.
     std::string error;
 };

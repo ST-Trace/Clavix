@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <string>
 
-#include "clavix/core/Utf8.hpp"
+#include "clavix/text/Utf8.hpp"
 
 namespace Clavix::Core {
+
+using namespace Clavix::Text;
 
 namespace {
 

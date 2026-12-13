@@ -6,7 +6,7 @@
 #include <string_view>
 #include <vector>
 
-namespace Clavix::Ui {
+namespace Clavix::Surface {
 
 /// A 24-bit colour. `isDefault` means "whatever the backend calls default",
 /// which is how the editor keeps following the user's terminal theme instead of
@@ -182,6 +182,14 @@ public:
 
     void Clear(Style style = Style::Default());
 
+    /// Blank every cell without forcing a full repaint.
+    ///
+    /// Clear() invalidates the surface, which is right for the first frame and
+    /// after a resize, but wrong for a per-frame redraw: the editor repaints every
+    /// cell each frame and relies on Present() to diff it back down to the cells
+    /// that really changed.
+    void Reset(Style style = Style::Default());
+
     /// Fill `area` by repeating the first cluster of `text` (a space when empty).
     /// Drawing outside the surface is clipped, never fatal.
     void FillRect(Rect area, std::string_view text, Style style = Style::Default());
@@ -236,4 +244,4 @@ private:
 /// frame can be inspected and compared in tests.
 [[nodiscard]] auto ToAnsi(const Canvas& canvas) -> std::string;
 
-} // namespace Clavix::Ui
+} // namespace Clavix::Surface

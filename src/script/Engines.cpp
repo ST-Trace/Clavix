@@ -85,12 +85,19 @@ auto ProbeWamr() -> EngineInfo {
 } // namespace
 
 auto ProbeEngines() -> std::vector<EngineInfo> {
-    std::vector<EngineInfo> engines;
-    engines.reserve(4);
-    engines.push_back(ProbeLua());
-    engines.push_back(ProbeQuickJs());
-    engines.push_back(ProbePocketPy());
-    engines.push_back(ProbeWamr());
+    // Probing creates and tears down a real interpreter state, which several
+    // engines refuse to do twice (pocketpy asserts on re-initialisation after a
+    // finalize). Probe once per process and hand out copies.
+    static const std::vector<EngineInfo> engines = [] {
+        std::vector<EngineInfo> probed;
+        probed.reserve(4);
+        probed.push_back(ProbeLua());
+        probed.push_back(ProbeQuickJs());
+        probed.push_back(ProbePocketPy());
+        probed.push_back(ProbeWamr());
+        return probed;
+    }();
+
     return engines;
 }
 
