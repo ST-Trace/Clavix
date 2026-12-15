@@ -78,7 +78,7 @@ vcpkg_installed/
 .vscode/
 
 # local design notes, never published
-description/
+docs/
 
 # agent workspace data
 .workbuddy/
