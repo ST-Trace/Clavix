@@ -18,12 +18,6 @@ struct RenderOptions {
     std::uint8_t colorDepth{24};
 };
 
-/// Width of the line-number gutter in cells, including the separator space.
-///
-/// Exposed because the session needs it too: it keeps the caret inside the text
-/// area, and that area excludes the gutter. One formula, one owner.
-[[nodiscard]] auto GutterWidth(std::size_t lineCount, bool enabled) -> std::size_t;
-
 /// Turns one view snapshot into one frame of cells.
 ///
 /// This is the piece that used to live in the front-end: tab expansion, the line
@@ -38,6 +32,12 @@ class Renderer {
 public:
     void SetOptions(const RenderOptions& options) noexcept { _options = options; }
     [[nodiscard]] auto Options() const noexcept -> const RenderOptions& { return _options; }
+
+    /// The text area inside a full terminal `viewport`: the line-number gutter
+    /// and the two bottom rows removed. The only place that split is computed;
+    /// the server hands the result straight to `Session::SetViewport`.
+    [[nodiscard]] auto TextViewport(Surface::Size viewport, std::size_t lineCount) const noexcept
+        -> Surface::Size;
 
     /// Layout `view` at `viewport` and return the cells that changed since the
     /// previous call. An empty rectangle means the screen is already up to date.

@@ -2,7 +2,11 @@
 
 #include "clavix/core/Session.hpp"
 
+#include <quill/Frontend.h>
+#include <quill/LogMacros.h>
+
 #include <chrono>
+#include <exception>
 #include <format>
 #include <string>
 #include <system_error>
@@ -32,10 +36,9 @@ Server::Server(Async::Runtime& runtime, Protocol::Endpoint& endpoint, Core::Sess
 void Server::Start() {
     // Every sink below is the back-end's side of the command layer: the session
     // reports facts, and only this class turns them into frames or tree nodes.
-    _session.SetViewSink([this](const Core::ViewState& view) {
-        _view = view;
-        MarkDirty(false);
-    });
+    // The view sink carries no snapshot; PublishFrame asks the session for the
+    // visible window when it actually renders.
+    _session.SetViewSink([this] { MarkDirty(false); });
 
     _session.SetEditSink([this](std::string label, std::vector<Core::LineEdit> edits,
                                 Core::CursorPosition before, Core::CursorPosition after,
@@ -56,7 +59,7 @@ void Server::Start() {
     });
 
     _session.SetOperationInvoker([this](std::string name, std::vector<std::string> args) {
-        _runtime.Spawn(Execute(std::move(name), std::move(args)));
+        Spawn(Execute(std::move(name), std::move(args)));
     });
 
     _session.SetQuitHandler([this] {
@@ -66,7 +69,21 @@ void Server::Start() {
         _endpoint.Close();
     });
 
-    _runtime.Spawn(Loop());
+    Spawn(Loop());
+}
+
+void Server::Spawn(asio::awaitable<void>&& operation) {
+    _runtime.Spawn(std::move(operation), [this](std::exception_ptr error) {
+        auto* logger = quill::Frontend::get_logger("clavix");
+        try {
+            std::rethrow_exception(error);
+        } catch (const std::exception& exception) {
+            LOG_ERROR(logger, "back-end coroutine failed: {}", exception.what());
+        } catch (...) {
+            LOG_ERROR(logger, "back-end coroutine failed: unknown exception");
+        }
+        _endpoint.Close();
+    });
 }
 
 auto Server::Loop() -> asio::awaitable<void> {
@@ -90,14 +107,13 @@ auto Server::Apply(const Protocol::Operation& operation) -> asio::awaitable<void
         case Protocol::OperationKind::Resize: {
             _viewport = Surface::Size{.columns = operation.columns, .rows = operation.rows};
 
-            // The session keeps the caret inside the scrolling viewport, so it has
-            // to know the text area, not the whole screen. The gutter width comes
-            // from the same helper the renderer uses, so the two cannot drift.
-            const auto gutter = Core::GutterWidth(_view.lines.size(), _renderer.Options().lineNumbers);
-            const auto textRows = (_viewport.rows >= 3U) ? _viewport.rows - 2U : _viewport.rows;
-            const auto textColumns =
-                (_viewport.columns > gutter) ? _viewport.columns - gutter : std::size_t{0};
-            _session.SetViewport(textRows, textColumns);
+            // The renderer owns the layout split (gutter, bottom rows); the
+            // session only needs the resulting text area to keep the caret in
+            // view. SetViewport alone does not publish: this handler marks the
+            // frame dirty once, at the end.
+            const auto textArea =
+                _renderer.TextViewport(_viewport, _session.Document().LineCount());
+            _session.SetViewport(textArea.rows, textArea.columns);
 
             _fullRepaint = true;
             MarkDirty(true);
@@ -114,6 +130,10 @@ auto Server::Apply(const Protocol::Operation& operation) -> asio::awaitable<void
 
         case Protocol::OperationKind::Redo:
             _session.Dispatch(Core::InputEvent{.kind = Core::Key::Redo});
+            break;
+
+        case Protocol::OperationKind::RequestFull:
+            MarkDirty(true);
             break;
 
         case Protocol::OperationKind::Quit:
@@ -155,7 +175,7 @@ void Server::MarkDirty(bool full) {
         return;
     }
     _flushScheduled = true;
-    _runtime.Spawn(Coalesce());
+    Spawn(Coalesce());
 }
 
 auto Server::Coalesce() -> asio::awaitable<void> {
@@ -173,12 +193,14 @@ void Server::PublishFrame(bool full) {
     _dirty = false;
     _fullRepaint = false;
 
-    // The renderer reads the caret from the view, and the operation tree state is
-    // only known here, so patch it in before laying out.
-    _view.canUndo = _history.CanUndo();
-    _view.canRedo = _history.CanRedo();
+    // A fresh windowed snapshot at paint time (no stored copy, never the whole
+    // document), completed with the operation tree state that only the server
+    // knows, then handed to the renderer.
+    auto view = _session.Snapshot();
+    view.canUndo = _history.CanUndo();
+    view.canRedo = _history.CanRedo();
 
-    const auto damage = _renderer.Render(_view, _viewport);
+    const auto damage = _renderer.Render(view, _viewport);
     _endpoint.Publish(BuildFrame(damage, full));
 }
 
@@ -190,6 +212,7 @@ auto Server::BuildFrame(Surface::Rect damage, bool full) -> Protocol::Frame {
     frame.cursor = _renderer.Cursor();
     frame.cursorVisible = _renderer.CursorVisible();
     frame.sequence = ++_sequence;
+    frame.epoch = _endpoint.Epoch();
     frame.full = full;
 
     if (!full && damage.IsEmpty()) {

@@ -153,6 +153,22 @@ if(MSVC)
 endif()
 
 # ---------------------------------------------------------------------------
+# doctest - unit test framework (header-only, tests only).
+#
+# Not part of the aggregate target: the product never includes it. The test
+# executable defines DOCTEST_CONFIG_IMPLEMENT in tests/main.cpp, so no doctest
+# object files are compiled or linked anywhere.
+# ---------------------------------------------------------------------------
+set(DOCTEST_WITH_TESTS OFF CACHE BOOL "" FORCE)
+set(DOCTEST_WITH_MAIN_IN_STATIC_LIB OFF CACHE BOOL "" FORCE)
+add_subdirectory(doctest EXCLUDE_FROM_ALL)
+clavix_mark_system(doctest)
+
+add_library(clavix_doctest INTERFACE)
+add_library(Clavix::doctest ALIAS clavix_doctest)
+target_link_libraries(clavix_doctest INTERFACE doctest::doctest)
+
+# ---------------------------------------------------------------------------
 # Aggregate target: link this to get every dependency.
 # ---------------------------------------------------------------------------
 add_library(clavix_thirdparty INTERFACE)

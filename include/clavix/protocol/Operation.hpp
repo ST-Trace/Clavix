@@ -25,6 +25,8 @@ enum class OperationKind : std::uint8_t {
     Undo,
     /// Step into the most recently used child node.
     Redo,
+    /// The front-end lost its screen and asks for a full repaint.
+    RequestFull,
     /// Leave the editor.
     Quit,
 };

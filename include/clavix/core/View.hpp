@@ -82,10 +82,16 @@ struct CursorPosition {
     auto operator<=>(const CursorPosition&) const = default;
 };
 
-/// Immutable snapshot handed from the engine strand to the UI thread. The
-/// front-end renders only from this: it never reads the editor's live state.
+/// Immutable snapshot handed from the engine strand to the renderer. The
+/// renderer only ever paints the visible window carried here; it never reads
+/// the live buffer or sees rows that scroll off screen.
 struct ViewState {
-    std::vector<std::string> lines;
+    /// Total number of lines in the document.
+    std::size_t lineCount{0};
+    /// Only the rows that fit in the viewport: `visibleLines[i]` is document
+    /// row `firstRow + i`. Copying only this slice keeps a snapshot bounded by
+    /// the screen height instead of the document size.
+    std::vector<std::string> visibleLines;
     CursorPosition cursor;
     Mode editorMode{Mode::Normal};
     std::string fileName;

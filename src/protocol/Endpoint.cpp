@@ -1,62 +1,30 @@
 #include "clavix/protocol/Endpoint.hpp"
 
-#include <system_error>
-#include <utility>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <random>
 
 namespace Clavix::Protocol {
 
-Endpoint::Endpoint(Executor executor, std::size_t capacity)
-    : _operations(std::move(executor), capacity) {}
+namespace {
 
-auto Endpoint::Send(const Operation& operation) -> bool {
-    if (_closed) {
-        return false;
-    }
-    return _operations.try_send(asio::error_code{}, operation);
-}
+constexpr std::uint64_t kGoldenRatio = 0x9E3779B97F4A7C15ULL;
 
-auto Endpoint::Receive() -> asio::awaitable<Operation> {
-    auto [error, operation] = co_await _operations.async_receive(asio::as_tuple(asio::use_awaitable));
-    if (error) {
-        throw asio::system_error{error};
-    }
-    co_return operation;
-}
+} // namespace
 
-void Endpoint::SetFrameReadyHandler(std::function<void()> handler) {
-    std::scoped_lock lock{_frameMutex};
-    _onFrameReady = std::move(handler);
-}
+auto MakeEpoch() -> std::uint64_t {
+    static std::atomic<std::uint64_t> counter{0};
 
-void Endpoint::Publish(Frame frame) {
-    std::function<void()> notify;
-    {
-        std::scoped_lock lock{_frameMutex};
-        _latest = std::move(frame);
-        _hasFrame = true;
-        ++_published;
-        notify = _onFrameReady;
-    }
-    if (notify) {
-        notify();
-    }
-}
+    const auto ticks = static_cast<std::uint64_t>(
+        std::chrono::system_clock::now().time_since_epoch().count());
+    std::random_device device;
+    const auto random =
+        (static_cast<std::uint64_t>(device()) << 32U) ^ static_cast<std::uint64_t>(device());
+    const auto salt = counter.fetch_add(1U, std::memory_order_relaxed) + 1U;
 
-auto Endpoint::TakeFrame() -> std::optional<Frame> {
-    std::scoped_lock lock{_frameMutex};
-    if (!_hasFrame) {
-        return std::nullopt;
-    }
-    _hasFrame = false;
-    return std::move(_latest);
-}
-
-void Endpoint::Close() {
-    if (_closed) {
-        return;
-    }
-    _closed = true;
-    _operations.close();
+    const auto epoch = ticks ^ random ^ (salt * kGoldenRatio);
+    return (epoch == 0) ? kGoldenRatio : epoch;
 }
 
 } // namespace Clavix::Protocol

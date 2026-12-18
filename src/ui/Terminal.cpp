@@ -238,16 +238,22 @@ void Terminal::NotifyFrameReady() {
     }
 }
 
-auto Terminal::WaitForActivity() -> bool {
+auto Terminal::WaitForActivity(std::chrono::milliseconds timeout) -> Activity {
     auto& impl = *_impl;
     HANDLE handles[2] = {impl.input, impl.frameEvent};
     const auto count = (impl.frameEvent != nullptr) ? 2UL : 1UL;
 
-    const auto result = WaitForMultipleObjects(count, handles, FALSE, INFINITE);
+    // Bounded wait: a dead back-end that never closes its endpoint must not
+    // freeze the front-end forever. `Idle` lets the caller re-check the seam.
+    const auto timeoutMs = static_cast<DWORD>(timeout.count());
+    const auto result = WaitForMultipleObjects(count, handles, FALSE, timeoutMs);
     if (result == WAIT_OBJECT_0) {
-        return true;
+        return Activity::Input;
     }
-    return false;
+    if (count == 2UL && result == WAIT_OBJECT_0 + 1U) {
+        return Activity::Frame;
+    }
+    return Activity::Idle;
 }
 
 auto Terminal::ReadInput(bool& resized) -> std::vector<Core::InputEvent> {
@@ -451,7 +457,7 @@ auto Terminal::Open() -> bool { return false; }
 void Terminal::Close() {}
 auto Terminal::GetSize() const -> Size { return Size{.columns = 80, .rows = 24}; }
 auto Terminal::ColorDepth() const noexcept -> std::uint8_t { return 0; }
-auto Terminal::WaitForActivity() -> bool { return false; }
+auto Terminal::WaitForActivity(std::chrono::milliseconds) -> Activity { return Activity::Idle; }
 void Terminal::NotifyFrameReady() {}
 auto Terminal::ReadInput(bool&) -> std::vector<Core::InputEvent> { return {}; }
 void Terminal::Present(const Protocol::Frame&) {}

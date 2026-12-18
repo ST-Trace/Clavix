@@ -22,9 +22,8 @@ namespace {
 /// The status line plus the message / command line.
 constexpr std::size_t kBottomRows = 2;
 
-} // namespace
-
-auto GutterWidth(std::size_t lineCount, bool enabled) -> std::size_t {
+/// Width of the line-number gutter in cells, including the separator space.
+[[nodiscard]] auto GutterWidth(std::size_t lineCount, bool enabled) -> std::size_t {
     if (!enabled) {
         return 0;
     }
@@ -33,6 +32,15 @@ auto GutterWidth(std::size_t lineCount, bool enabled) -> std::size_t {
         ++digits;
     }
     return digits + 1U;
+}
+
+} // namespace
+
+auto Renderer::TextViewport(Size viewport, std::size_t lineCount) const noexcept -> Size {
+    const auto rows = (viewport.rows >= 3U) ? viewport.rows - kBottomRows : viewport.rows;
+    const auto gutter = GutterWidth(lineCount, _options.lineNumbers);
+    const auto columns = (viewport.columns > gutter) ? viewport.columns - gutter : 0U;
+    return Size{.columns = columns, .rows = rows};
 }
 
 auto Renderer::Render(const ViewState& view, Size viewport) -> Rect {
@@ -51,7 +59,7 @@ auto Renderer::Render(const ViewState& view, Size viewport) -> Rect {
 
     const auto hasBottomRows = viewport.rows >= 3U;
     const auto textRows = hasBottomRows ? viewport.rows - kBottomRows : viewport.rows;
-    const auto gutter = GutterWidth(view.lines.size(), _options.lineNumbers);
+    const auto gutter = GutterWidth(view.lineCount, _options.lineNumbers);
 
     for (std::size_t offset = 0; offset < textRows; ++offset) {
         RenderLine(view, view.firstRow + offset, offset, gutter, viewport.columns);
@@ -74,13 +82,23 @@ void Renderer::RenderLine(const ViewState& view, std::size_t rowIndex, std::size
         _canvas.DrawString(Point{.column = 0, .row = screenRow}, label, dim);
     }
 
-    if (rowIndex >= view.lines.size()) {
+    if (rowIndex >= view.lineCount) {
         // Past the end of the document: the classic `~` column.
         _canvas.DrawString(Point{.column = gutter, .row = screenRow}, "~", dim);
         return;
     }
 
-    const auto expanded = ExpandLine(view.lines[rowIndex], _options.tabWidth);
+    if (rowIndex < view.firstRow) {
+        return;
+    }
+    const auto windowIndex = rowIndex - view.firstRow;
+    if (windowIndex >= view.visibleLines.size()) {
+        // The snapshot only carries the visible window; a row outside it stays
+        // blank rather than being read from the live buffer.
+        return;
+    }
+
+    const auto expanded = ExpandLine(view.visibleLines[windowIndex], _options.tabWidth);
     const auto count = expanded.offsets.empty() ? std::size_t{0} : expanded.offsets.size() - 1U;
 
     const bool caretRow =

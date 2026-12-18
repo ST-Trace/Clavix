@@ -44,4 +44,5 @@ both the command line and the scripting layer drive.
   document. `:op <name> [args...]` reaches it from the command line today, and
   the scripting layer will bind exactly the same table.
 * **Two serializations.** Configuration is JSON through glaze; the wire format is
-  msgpack. glaze 9.1 has no msgpack back-end, so that codec is ours to write.
+  msgpack through glaze's own MessagePack back-end, with positional schemas (no
+  field names on the wire) declared next to the types.

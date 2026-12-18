@@ -7,6 +7,7 @@
 #include "clavix/platform/Clipboard.hpp"
 
 #include <algorithm>
+#include <exception>
 #include <format>
 #include <system_error>
 #include <utility>
@@ -147,7 +148,17 @@ void Session::SpawnWrite(std::filesystem::path target, bool quitAfter) {
         Publish();
         return;
     }
-    _runtime.Spawn(SaveAndMaybeQuit(std::move(target), quitAfter));
+    _runtime.Spawn(SaveAndMaybeQuit(std::move(target), quitAfter),
+                   [this](std::exception_ptr error) {
+                       try {
+                           std::rethrow_exception(error);
+                       } catch (const std::exception& exception) {
+                           _status = std::format("E: {}", exception.what());
+                       } catch (...) {
+                           _status = "E: unknown error";
+                       }
+                       Publish();
+                   });
 }
 
 // ---------------------------------------------------------------------------
@@ -1377,7 +1388,14 @@ auto Session::Text() const -> std::string {
 
 auto Session::Snapshot() const -> ViewState {
     ViewState state;
-    state.lines = _document.Lines();
+    state.lineCount = _document.LineCount();
+    if (_viewportRows > 0 && state.lineCount > 0) {
+        const auto end = std::min(_firstRow + _viewportRows, state.lineCount);
+        state.visibleLines.reserve(end - _firstRow);
+        for (auto row = _firstRow; row < end; ++row) {
+            state.visibleLines.push_back(_document.Line(row));
+        }
+    }
     state.cursor = _cursor;
     state.editorMode = _mode;
     state.fileName = FileLabel();
@@ -1415,7 +1433,7 @@ auto Session::Snapshot() const -> ViewState {
 
 void Session::Publish() {
     if (_viewSink) {
-        _viewSink(Snapshot());
+        _viewSink();
     }
 }
 
@@ -1423,9 +1441,6 @@ void Session::SetViewport(std::size_t rows, std::size_t columns) {
     _viewportRows = rows;
     _viewportColumns = columns;
     EnsureCursorVisible();
-    if (!_quitting) {
-        Publish();
-    }
 }
 
 // ---------------------------------------------------------------------------

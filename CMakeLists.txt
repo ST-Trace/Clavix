@@ -111,6 +111,9 @@ add_library(clavix_core STATIC
     src/config/Config.cpp
     src/lsp/Protocol.cpp
     src/protocol/Endpoint.cpp
+    src/protocol/MemoryEndpoint.cpp
+    src/protocol/Codec.cpp
+    src/protocol/Framing.cpp
     src/server/Server.cpp
     src/ui/Terminal.cpp
     src/ui/App.cpp
@@ -137,3 +140,31 @@ target_link_libraries(Clavix PRIVATE clavix_core Clavix::thirdparty)
 set_target_properties(Clavix PROPERTIES
     VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
 )
+
+# ---------------------------------------------------------------------------
+# Tests (doctest, run through ctest or directly)
+#
+#   build/bin/Debug/clavix_tests.exe                 all suites
+#   build/bin/Debug/clavix_tests.exe --test-suite=protocol
+#   ctest --test-dir build -C Debug
+# ---------------------------------------------------------------------------
+enable_testing()
+
+add_executable(clavix_tests
+    tests/main.cpp
+    tests/Support.cpp
+    tests/FoundationTests.cpp
+    tests/CanvasTests.cpp
+    tests/EditingTests.cpp
+    tests/HistoryTests.cpp
+    tests/CommandLayerTests.cpp
+    tests/ProtocolTests.cpp
+    tests/ViewTests.cpp
+    tests/RuntimeTests.cpp
+    tests/EndpointTests.cpp)
+target_link_libraries(clavix_tests PRIVATE
+    clavix_core
+    Clavix::thirdparty
+    Clavix::doctest)
+
+add_test(NAME clavix_tests COMMAND clavix_tests)

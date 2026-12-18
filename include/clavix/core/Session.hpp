@@ -25,7 +25,9 @@ namespace Clavix::Core {
 /// nothing else crosses the boundary.
 class Session {
 public:
-    using ViewSink = std::function<void(const ViewState&)>;
+    /// Called when the view may have changed. No snapshot travels through the
+    /// sink: the back-end asks for a windowed `Snapshot()` at paint time.
+    using ViewSink = std::function<void()>;
     using QuitHandler = std::function<void()>;
     /// Receives one edit transaction: a label, the journal that reproduces it, the
     /// cursor on both sides, and whether the journal belongs to the previous
@@ -56,8 +58,9 @@ public:
     [[nodiscard]] auto CurrentMode() const noexcept -> Mode { return _mode; }
     [[nodiscard]] auto CurrentRegister() const noexcept -> const Register& { return _register; }
 
-    /// Terminal size in cells, reported by the front-end. The session keeps the
-    /// scroll origin inside these bounds so the caret is always visible.
+    /// Terminal size in text cells, reported by the front-end. The session keeps
+    /// the scroll origin inside these bounds so the caret is always visible.
+    /// Does not notify the view sink: the caller (the server) requests a repaint.
     void SetViewport(std::size_t rows, std::size_t columns);
 
     /// Apply a front-end input event (strand only).
@@ -80,6 +83,8 @@ public:
     void RestoreCursor(CursorPosition position);
     void RequestQuit(bool force);
     [[nodiscard]] auto Text() const -> std::string;
+    /// Fill a view for the current state. Only the visible window of lines is
+    /// copied (`visibleLines`), never the whole document.
     [[nodiscard]] auto Snapshot() const -> ViewState;
 
 private:

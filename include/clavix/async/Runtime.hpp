@@ -3,6 +3,8 @@
 #include <asio.hpp>
 
 #include <cstddef>
+#include <exception>
+#include <functional>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -42,9 +44,23 @@ public:
     }
 
     /// Fire-and-forget coroutine on the engine strand.
+    ///
+    /// A spawned coroutine must never be allowed to reach `std::terminate`: the
+    /// completion handler catches the exception and hands it to `onError`
+    /// (callers such as the back-end log it and close their endpoint). Without a
+    /// handler the failure is swallowed rather than killing the process.
     template <typename T>
-    void Spawn(asio::awaitable<T>&& operation) {
-        asio::co_spawn(_strand, std::move(operation), asio::detached);
+    void Spawn(asio::awaitable<T>&& operation,
+               std::function<void(std::exception_ptr)> onError = {}) {
+        asio::co_spawn(_strand, std::move(operation),
+                       [handler = std::move(onError)](std::exception_ptr error) mutable {
+                           if (!error) {
+                               return;
+                           }
+                           if (handler) {
+                               handler(error);
+                           }
+                       });
     }
 
     /// Run a coroutine on the strand and block until it finishes.

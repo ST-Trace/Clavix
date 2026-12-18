@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -37,9 +38,19 @@ public:
     /// Bits per channel the terminal can show; 24 when VT processing is on.
     [[nodiscard]] auto ColorDepth() const noexcept -> std::uint8_t;
 
-    /// Block until either a key is waiting or a frame has been published.
-    /// Returns true when there is input to read, false when only a frame arrived.
-    auto WaitForActivity() -> bool;
+    /// What woke the front-end loop.
+    enum class Activity : std::uint8_t {
+        /// A console record is waiting in the input buffer.
+        Input,
+        /// A frame has been published; paint it.
+        Frame,
+        /// Nothing happened before the timeout: re-check the endpoint, because
+        /// the back-end may have died without closing anything.
+        Idle,
+    };
+
+    /// Block until input arrives, a frame is ready, or `timeout` elapses.
+    [[nodiscard]] auto WaitForActivity(std::chrono::milliseconds timeout) -> Activity;
 
     /// Wakes `WaitForActivity`. Called from the engine strand after `Publish`.
     void NotifyFrameReady();

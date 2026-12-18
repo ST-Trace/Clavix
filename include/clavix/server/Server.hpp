@@ -8,7 +8,6 @@
 #include "clavix/async/Runtime.hpp"
 #include "clavix/core/History.hpp"
 #include "clavix/core/Renderer.hpp"
-#include "clavix/core/View.hpp"
 #include "clavix/ops/Registry.hpp"
 #include "clavix/protocol/Endpoint.hpp"
 #include "clavix/protocol/Operation.hpp"
@@ -45,6 +44,9 @@ private:
     auto Apply(const Protocol::Operation& operation) -> asio::awaitable<void>;
     auto Execute(std::string name, std::vector<std::string> args) -> asio::awaitable<void>;
     auto Coalesce() -> asio::awaitable<void>;
+    /// Spawn a back-end coroutine with an error sink: a throw is logged and
+    /// closes the endpoint instead of reaching `std::terminate`.
+    void Spawn(asio::awaitable<void>&& operation);
     void MarkDirty(bool full);
     void PublishFrame(bool full);
     auto BuildFrame(Surface::Rect damage, bool full) -> Protocol::Frame;
@@ -57,7 +59,6 @@ private:
     Core::Renderer _renderer;
     Core::History _history;
     Ops::OpContext _context;
-    Core::ViewState _view{};
     Surface::Size _viewport{};
     bool _dirty{false};
     bool _fullRepaint{true};
